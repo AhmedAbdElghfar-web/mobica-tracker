@@ -348,6 +348,13 @@ td.share{min-width:180px}td.share span{font-weight:800;font-size:13px;margin-lef
 .gap-facts{display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:6px;font-size:13px;color:#56677a;font-weight:700}
 .gap-facts .late{color:var(--red)}
 .gap-facts .fut{color:#a8700b}
+.gap-facts .ok{color:var(--greenk)}
+.gap-num.ok{color:var(--greenk)}
+.gap-num.idle{color:var(--muted)}
+.gap-num.warn{color:#a8700b}
+.gap-panel.ok{border-top-color:var(--greenk)}
+.gap-head .gap-total.ok{color:var(--greenk)}
+.gap-row.idle{opacity:.7}
 .gap-chart{margin-top:10px;border-top:1px solid var(--line);padding-top:10px}
 .gap-chart svg{width:100%;height:auto;display:block}
 .gap-legend{display:flex;gap:14px;font-size:12.5px;color:var(--muted);font-weight:700;margin-bottom:4px;flex-wrap:wrap}
@@ -583,9 +590,6 @@ td.share{min-width:180px}td.share span{font-weight:800;font-size:13px;margin-lef
     <!-- STOCK TAB -->
     <div id="stock">
       <div class="banner" id="stock-db-banner" hidden></div>
-      <div class="insight" id="stock-opening-status"></div>
-      <div class="kpis" id="stock-kpis"></div>
-      <section class="panel gap-panel" id="entry-gap" hidden aria-label="Production not entered"></section>
       <section class="filters" aria-label="Stock filters">
         <label class="field"><span>Month</span><select id="stock-filter-month" onchange="renderStock()"><option value="">Since 1 Oct (all)</option></select></label>
         <label class="field"><span>OEM</span><select id="stock-filter-oem" onchange="renderStock()"><option value="">All OEMs</option></select></label>
@@ -600,6 +604,9 @@ td.share{min-width:180px}td.share span{font-weight:800;font-size:13px;margin-lef
         <button class="btn secondary" type="button" id="btn-stock-xlsx" onclick="exportStockExcel()">Export stock to Excel</button>
         <button class="btn secondary" type="button" id="btn-opening" onclick="openOpeningPanel()">Opening stock (1 Oct)</button>
       </section>
+      <div class="insight" id="stock-opening-status"></div>
+      <div class="kpis" id="stock-kpis"></div>
+      <section class="panel gap-panel" id="entry-gap" hidden aria-label="Data entry check"></section>
       <article class="panel">
         <div class="panel-head"><div><div class="eyebrow">Finished goods</div><h2>Stock by model and variant</h2>
             <div class="hint" id="fg-period-hint" style="margin-top:6px">Opening count + production − deliveries, from 1 Oct 2026</div></div>
@@ -1304,34 +1311,51 @@ function renderEntryGaps(oemF, locF){
   var host = document.getElementById("entry-gap");
   if (!host) return;
   var st = entryGapStats();
-  var list = Object.keys(st).map(function(k){ return st[k]; }).filter(function(x){
-    if (oemF && x.oem !== oemF) return false;
-    if (locF && oemLocation(x.oem) !== locF) return false;
-    return x.missing > 0 || x.future > 0;
-  }).sort(function(a, b){ return b.missing - a.missing || b.future - a.future; });
+  var order = Object.keys(DATA_ADVANCED).concat(Object.keys(DATA_INTEGRATED));
+  Object.keys(st).forEach(function(k){ if (order.indexOf(k) < 0) order.push(k); });
+  var list = order.filter(function(o){
+    if (oemF && o !== oemF) return false;
+    if (locF && oemLocation(o) !== locF) return false;
+    return true;
+  }).map(function(o){
+    var x = st[o] || { oem:o, missing:0, negItems:0, lastProd:"", delivAfter:0, future:0, futureQty:0, lastDel:"", days:null };
+    var behind = x.lastDel && (!x.lastProd || x.lastDel > x.lastProd) && (x.days === null || x.days >= 2);
+    x.status = x.missing > 0 ? "missing" : (x.future || behind) ? "warn" : (!x.lastProd && !x.lastDel) ? "idle" : "ok";
+    x.behind = behind;
+    return x;
+  });
+  var rank = { missing:0, warn:1, ok:2, idle:3 };
+  list.sort(function(a, b){ return rank[a.status] - rank[b.status] || b.missing - a.missing || order.indexOf(a.oem) - order.indexOf(b.oem); });
   if (!list.length) { host.hidden = true; host.innerHTML = ""; return; }
   var total = list.reduce(function(s, x){ return s + x.missing; }, 0);
+  var need = list.filter(function(x){ return x.status === "missing" || x.status === "warn"; }).length;
   var max = Math.max.apply(null, list.map(function(x){ return x.missing; }).concat([1]));
   host.hidden = false;
+  host.className = "panel gap-panel" + (total ? "" : " ok");
   host.innerHTML =
-    '<div class="gap-head"><div><div class="eyebrow">Data entry check</div><h2>Production not entered</h2></div>' +
-    '<div class="gap-total">' + fmt(total) + '<small>units missing</small></div></div>' +
-    '<p class="gap-sub">Balance below zero = delivered but production not entered. Tap an OEM to see when entry stopped.</p>' +
+    '<div class="gap-head"><div><div class="eyebrow">Production vs delivery</div><h2>Data entry check</h2></div>' +
+    '<div class="gap-total' + (total ? '' : ' ok') + '">' + fmt(total) + '<small>units missing</small></div></div>' +
+    '<p class="gap-sub">' + (need ? need + ' of ' + list.length + ' OEMs need production entries. ' : 'All ' + list.length + ' OEMs up to date. ') +
+    'Balance below zero = delivered but production not entered. Tap an OEM to see production vs delivery.</p>' +
     list.map(function(x){
       var c = OEM_COLORS[x.oem] || "#8a98a6";
-      var late = x.lastDel && (!x.lastProd || x.lastDel > x.lastProd);
       var facts = [];
-      facts.push(x.lastProd ? 'Last production entry: <span class="' + (late && x.days >= 2 ? 'late' : '') + '">' + gapShortDate(x.lastProd) + ' (' + x.days + (x.days === 1 ? ' day' : ' days') + ' ago)</span>'
-                            : '<span class="late">No production ever entered</span>');
-      if (x.delivAfter > 0) facts.push('Delivered since: <span class="late">' + fmt(x.delivAfter) + '</span>');
-      if (x.negItems) facts.push(x.negItems + (x.negItems === 1 ? ' item' : ' items') + ' below 0');
-      if (x.future) facts.push('<span class="fut">⚠ ' + x.future + ' entr' + (x.future === 1 ? 'y' : 'ies') + ' dated in the future (' + fmt(x.futureQty) + ' units)</span>');
-      return '<button type="button" class="gap-row" style="--oc:' + c + '" data-oem="' + fgEsc(x.oem) + '" onclick="toggleGapChart(this.dataset.oem)" aria-expanded="' + (!!gapOpen[x.oem]) + '">' +
+      if (x.status === "idle") facts.push('No production or deliveries since 1 Oct');
+      else {
+        facts.push(x.lastProd ? 'Last production entry: <span class="' + (x.behind ? 'late' : '') + '">' + gapShortDate(x.lastProd) + ' (' + x.days + (x.days === 1 ? ' day' : ' days') + ' ago)</span>'
+                              : '<span class="late">No production ever entered</span>');
+        if (x.delivAfter > 0) facts.push('Delivered since: <span class="' + (x.missing ? 'late' : '') + '">' + fmt(x.delivAfter) + '</span>');
+        if (x.negItems) facts.push(x.negItems + (x.negItems === 1 ? ' item' : ' items') + ' below 0');
+        if (x.future) facts.push('<span class="fut">⚠ ' + x.future + ' entr' + (x.future === 1 ? 'y' : 'ies') + ' dated in the future (' + fmt(x.futureQty) + ' units)</span>');
+        if (x.status === "ok") facts.push('<span class="ok">✓ Up to date</span>');
+      }
+      var numCls = x.missing ? '' : x.status === "idle" ? ' idle' : x.status === "warn" ? ' warn' : ' ok';
+      return '<button type="button" class="gap-row' + (x.status === "idle" ? ' idle' : '') + '" style="--oc:' + c + '" data-oem="' + fgEsc(x.oem) + '" onclick="toggleGapChart(this.dataset.oem)" aria-expanded="' + (!!gapOpen[x.oem]) + '">' +
         '<div class="gap-top"><span class="gap-name"><span class="odot" style="background:' + c + '"></span>' + fgEsc(oemLabel(x.oem)) + '</span>' +
         '<span class="gap-track"><span class="gap-bar" style="display:block;width:' + (x.missing / max * 100).toFixed(1) + '%"></span></span>' +
-        '<span class="gap-num">' + (x.missing ? '−' + fmt(x.missing) : '0') + '</span></div>' +
+        '<span class="gap-num' + numCls + '">' + (x.missing ? '−' + fmt(x.missing) : '0') + '</span></div>' +
         '<div class="gap-facts">' + facts.map(function(f){ return '<span>' + f + '</span>'; }).join("") + '</div>' +
-        (gapOpen[x.oem] ? '<div class="gap-chart">' + gapChartSvg(x.oem, x.lastProd) + '</div>' : '') +
+        (gapOpen[x.oem] && x.status !== "idle" ? '<div class="gap-chart">' + gapChartSvg(x.oem, x.lastProd) + '</div>' : '') +
         '</button>';
     }).join("");
 }

@@ -331,6 +331,30 @@ td.share{min-width:180px}td.share span{font-weight:800;font-size:13px;margin-lef
 #toast{position:fixed;left:50%;bottom:calc(24px + env(safe-area-inset-bottom,0px));transform:translateX(-50%) translateY(20px);background:var(--navy);color:#fff;padding:12px 20px;border-radius:10px;font-weight:700;opacity:0;transition:.25s;z-index:200;pointer-events:none;max-width:90vw}
 #toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
 
+/* ── production entry gap panel ── */
+.gap-panel{border-top:5px solid var(--red);padding:20px 22px}
+.gap-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:12px}
+.gap-head h2{margin:2px 0 0;font-size:19px}
+.gap-head .gap-total{font-size:30px;font-weight:900;color:var(--red);font-variant-numeric:tabular-nums;line-height:1}
+.gap-head .gap-total small{display:block;font-size:12px;color:var(--muted);font-weight:800;letter-spacing:.06em;text-transform:uppercase;margin-top:4px;text-align:right}
+.gap-sub{font-size:14px;color:var(--muted);margin:0 0 12px}
+.gap-row{display:block;width:100%;text-align:left;background:#fff;border:1px solid var(--line);border-left:4px solid var(--oc,var(--red));border-radius:10px;padding:10px 12px;margin-bottom:8px;cursor:pointer;font:inherit;color:inherit}
+.gap-row:hover{border-color:#cdd7e0}
+.gap-top{display:grid;grid-template-columns:120px 1fr 64px;gap:10px;align-items:center}
+.gap-name{font-weight:900;font-size:15px;display:flex;align-items:center;gap:6px}
+.gap-track{height:14px;background:#f3f5f7;border-radius:7px;overflow:hidden}
+.gap-bar{height:100%;background:var(--red);border-radius:7px}
+.gap-num{text-align:right;font-weight:900;color:var(--red);font-variant-numeric:tabular-nums;font-size:17px}
+.gap-facts{display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:6px;font-size:13px;color:#56677a;font-weight:700}
+.gap-facts .late{color:var(--red)}
+.gap-facts .fut{color:#a8700b}
+.gap-chart{margin-top:10px;border-top:1px solid var(--line);padding-top:10px}
+.gap-chart svg{width:100%;height:auto;display:block}
+.gap-legend{display:flex;gap:14px;font-size:12.5px;color:var(--muted);font-weight:700;margin-bottom:4px;flex-wrap:wrap}
+.gap-legend i{display:inline-block;width:16px;height:0;border-top:3px solid var(--teal-d);vertical-align:middle;margin-right:5px}
+.gap-legend i.d{border-top:3px dashed var(--red)}
+@media (max-width:720px){.gap-top{grid-template-columns:92px 1fr 54px}.gap-panel{padding:16px}}
+
 /* ── FG stock visual view (compact) ── */
 .fg-headright{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
 .fg-legend{display:flex;gap:12px;font-size:12.5px;color:var(--muted);font-weight:700;flex-wrap:wrap}
@@ -561,6 +585,7 @@ td.share{min-width:180px}td.share span{font-weight:800;font-size:13px;margin-lef
       <div class="banner" id="stock-db-banner" hidden></div>
       <div class="insight" id="stock-opening-status"></div>
       <div class="kpis" id="stock-kpis"></div>
+      <section class="panel gap-panel" id="entry-gap" hidden aria-label="Production not entered"></section>
       <section class="filters" aria-label="Stock filters">
         <label class="field"><span>Month</span><select id="stock-filter-month" onchange="renderStock()"><option value="">Since 1 Oct (all)</option></select></label>
         <label class="field"><span>OEM</span><select id="stock-filter-oem" onchange="renderStock()"><option value="">All OEMs</option></select></label>
@@ -1211,6 +1236,8 @@ function renderStock(){
   else if (prog.done < prog.total) st.innerHTML = '<b>Opening count: ' + prog.done + ' of ' + prog.total + ' items entered.</b> Items without a count start from zero.';
   else st.innerHTML = '<b>Opening count complete: ' + prog.total + ' items, locked.</b> Only the admin login can correct a saved count; every correction is logged.';
 
+  renderEntryGaps(oemF, locF);
+
   var mode = stockViewMode();
   document.getElementById("fg-view-visual").setAttribute("aria-pressed", String(mode === "visual"));
   document.getElementById("fg-view-table").setAttribute("aria-pressed", String(mode === "table"));
@@ -1237,6 +1264,129 @@ function renderStock(){
     '<td class="n">' + fmt(view.reduce(function(s,r){ return s + r.produced; }, 0)) + '</td>' +
     '<td class="n">' + fmt(view.reduce(function(s,r){ return s + r.delivered; }, 0)) + '</td>' +
     '<td class="n">' + fmt(view.reduce(function(s,r){ return s + r.stock; }, 0)) + '</td></tr></tfoot>';
+}
+
+// ── PRODUCTION ENTRY GAPS ───────────────────────────────────────────────
+// A balance below zero means deliveries were entered but the matching production was not.
+// Per OEM: missing units (Σ of negative balances), last production entry, deliveries since,
+// and production rows dated in the future (date typos). Always since 1 Oct (cumulative).
+var gapOpen = {};
+function gapDaysBetween(a, b){
+  var pa = a.split("-"), pb = b.split("-");
+  return Math.round((new Date(+pb[0], +pb[1]-1, +pb[2]) - new Date(+pa[0], +pa[1]-1, +pa[2])) / 86400000);
+}
+function gapShortDate(d){ return d ? Number(d.substring(8, 10)) + " " + FG_MONTHS[Number(d.substring(5, 7)) - 1] : "—"; }
+function entryGapStats(){
+  var today = todayStr(), out = {};
+  function o(k){ return out[k] || (out[k] = { oem:k, missing:0, negItems:0, lastProd:"", delivAfter:0, future:0, futureQty:0, lastDel:"" }); }
+  currentStock().forEach(function(r){ if (r.stock < 0) { var x = o(r.oem); x.missing += -r.stock; x.negItems++; } });
+  production.forEach(function(p){
+    if (p.deleted || isArchivedDate(p.date) || isStockExcluded(p.oem, p.model)) return;
+    var x = o(p.oem);
+    if (p.date > today) { x.future++; x.futureQty += Number(p.qty) || 0; return; }
+    if (p.date > x.lastProd) x.lastProd = p.date;
+  });
+  entries.forEach(function(d){
+    if (d.deleted || isArchivedDate(d.date) || isStockExcluded(d.oem, d.model)) return;
+    var x = o(d.oem); if (d.date > x.lastDel) x.lastDel = d.date;
+  });
+  entries.forEach(function(d){
+    if (d.deleted || isArchivedDate(d.date) || isStockExcluded(d.oem, d.model)) return;
+    var x = out[d.oem]; if (d.date > x.lastProd) x.delivAfter += Number(d.qty) || 0;
+  });
+  Object.keys(out).forEach(function(k){
+    var x = out[k];
+    x.days = x.lastProd ? gapDaysBetween(x.lastProd, today) : null;
+  });
+  return out;
+}
+function renderEntryGaps(oemF, locF){
+  var host = document.getElementById("entry-gap");
+  if (!host) return;
+  var st = entryGapStats();
+  var list = Object.keys(st).map(function(k){ return st[k]; }).filter(function(x){
+    if (oemF && x.oem !== oemF) return false;
+    if (locF && oemLocation(x.oem) !== locF) return false;
+    return x.missing > 0 || x.future > 0;
+  }).sort(function(a, b){ return b.missing - a.missing || b.future - a.future; });
+  if (!list.length) { host.hidden = true; host.innerHTML = ""; return; }
+  var total = list.reduce(function(s, x){ return s + x.missing; }, 0);
+  var max = Math.max.apply(null, list.map(function(x){ return x.missing; }).concat([1]));
+  host.hidden = false;
+  host.innerHTML =
+    '<div class="gap-head"><div><div class="eyebrow">Data entry check</div><h2>Production not entered</h2></div>' +
+    '<div class="gap-total">' + fmt(total) + '<small>units missing</small></div></div>' +
+    '<p class="gap-sub">Balance below zero = delivered but production not entered. Tap an OEM to see when entry stopped.</p>' +
+    list.map(function(x){
+      var c = OEM_COLORS[x.oem] || "#8a98a6";
+      var late = x.lastDel && (!x.lastProd || x.lastDel > x.lastProd);
+      var facts = [];
+      facts.push(x.lastProd ? 'Last production entry: <span class="' + (late && x.days >= 2 ? 'late' : '') + '">' + gapShortDate(x.lastProd) + ' (' + x.days + (x.days === 1 ? ' day' : ' days') + ' ago)</span>'
+                            : '<span class="late">No production ever entered</span>');
+      if (x.delivAfter > 0) facts.push('Delivered since: <span class="late">' + fmt(x.delivAfter) + '</span>');
+      if (x.negItems) facts.push(x.negItems + (x.negItems === 1 ? ' item' : ' items') + ' below 0');
+      if (x.future) facts.push('<span class="fut">⚠ ' + x.future + ' entr' + (x.future === 1 ? 'y' : 'ies') + ' dated in the future (' + fmt(x.futureQty) + ' units)</span>');
+      return '<button type="button" class="gap-row" style="--oc:' + c + '" data-oem="' + fgEsc(x.oem) + '" onclick="toggleGapChart(this.dataset.oem)" aria-expanded="' + (!!gapOpen[x.oem]) + '">' +
+        '<div class="gap-top"><span class="gap-name"><span class="odot" style="background:' + c + '"></span>' + fgEsc(oemLabel(x.oem)) + '</span>' +
+        '<span class="gap-track"><span class="gap-bar" style="display:block;width:' + (x.missing / max * 100).toFixed(1) + '%"></span></span>' +
+        '<span class="gap-num">' + (x.missing ? '−' + fmt(x.missing) : '0') + '</span></div>' +
+        '<div class="gap-facts">' + facts.map(function(f){ return '<span>' + f + '</span>'; }).join("") + '</div>' +
+        (gapOpen[x.oem] ? '<div class="gap-chart">' + gapChartSvg(x.oem, x.lastProd) + '</div>' : '') +
+        '</button>';
+    }).join("");
+}
+function toggleGapChart(oem){
+  gapOpen[oem] = !gapOpen[oem];
+  renderEntryGaps(document.getElementById("stock-filter-oem").value, document.getElementById("stock-filter-loc").value);
+}
+// Cumulative available (opening + production entered) vs delivered, day by day since 1 Oct.
+function gapChartSvg(oem, lastProd){
+  var today = todayStr(), opening = 0, p = {}, d = {};
+  openingStock.forEach(function(o){ if (o.oem === oem && !isStockExcluded(o.oem, o.model)) opening += Number(o.qty) || 0; });
+  production.forEach(function(r){ if (r.oem === oem && !r.deleted && !isArchivedDate(r.date) && r.date <= today && !isStockExcluded(r.oem, r.model)) p[r.date] = (p[r.date] || 0) + (Number(r.qty) || 0); });
+  entries.forEach(function(r){ if (r.oem === oem && !r.deleted && !isArchivedDate(r.date) && r.date <= today && !isStockExcluded(r.oem, r.model)) d[r.date] = (d[r.date] || 0) + (Number(r.qty) || 0); });
+  var days = [], s = SYSTEM_START.split("-"), cur = new Date(+s[0], +s[1]-1, +s[2]);
+  for (var i = 0; i < 400; i++) {
+    var ds = cur.getFullYear() + "-" + String(cur.getMonth() + 1).padStart(2, "0") + "-" + String(cur.getDate()).padStart(2, "0");
+    if (ds > today) break; days.push(ds); cur.setDate(cur.getDate() + 1);
+  }
+  var a = opening, b = 0, A = [], B = [];
+  days.forEach(function(ds){ a += p[ds] || 0; b += d[ds] || 0; A.push(a); B.push(b); });
+  var narrow = window.innerWidth < 720, W = narrow ? 360 : 640, H = narrow ? 230 : 200, L = 46, R = 10, T = 10, Bm = 26, n = Math.max(days.length - 1, 1);
+  var ymax = Math.max(1, Math.max.apply(null, A.concat(B)));
+  var mag = Math.pow(10, Math.floor(Math.log10(ymax))), step = [1, 2, 2.5, 5, 10].map(function(m){ return m * mag; }).filter(function(v){ return ymax / v <= 5; })[0] || mag * 10;
+  ymax = Math.ceil(ymax / step) * step;
+  function X(i){ return L + (W - L - R) * i / n; }
+  function Y(v){ return T + (H - T - Bm) * (1 - v / ymax); }
+  function pts(arr){ return arr.map(function(v, i){ return X(i).toFixed(1) + "," + Y(v).toFixed(1); }).join(" "); }
+  var g = "";
+  for (var v = 0; v <= ymax; v += step) g += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + Y(v).toFixed(1) + '" y2="' + Y(v).toFixed(1) + '" stroke="#e8edf1"/><text x="' + (L - 6) + '" y="' + (Y(v) + 4).toFixed(1) + '" text-anchor="end" font-size="11" fill="#7a8a99">' + fmt(v) + '</text>';
+  days.forEach(function(ds, i){ if (ds.substring(8) === "01" || ds.substring(8) === "15") g += '<text x="' + X(i).toFixed(1) + '" y="' + (H - 8) + '" text-anchor="middle" font-size="11" fill="#7a8a99">' + gapShortDate(ds) + '</text>'; });
+  // gap area: where delivered exceeds available
+  var gap = "", li = days.indexOf(lastProd);
+  if (B[B.length - 1] > A[A.length - 1]) {
+    var top = [], bot = [];
+    days.forEach(function(ds, i){ var hi = Math.max(A[i], B[i]); top.push(X(i).toFixed(1) + "," + Y(hi).toFixed(1)); bot.unshift(X(i).toFixed(1) + "," + Y(A[i]).toFixed(1)); });
+    gap = '<polygon points="' + top.concat(bot).join(" ") + '" fill="#d23a4f" fill-opacity=".12"/>';
+  }
+  var mark = li >= 0 ? '<line x1="' + X(li).toFixed(1) + '" x2="' + X(li).toFixed(1) + '" y1="' + T + '" y2="' + (H - Bm) + '" stroke="#56677a" stroke-dasharray="2 3"/>' +
+    '<text x="' + (X(li) + (li > n * 0.55 ? -4 : 4)).toFixed(1) + '" y="' + (T + 11) + '" text-anchor="' + (li > n * 0.55 ? 'end' : 'start') + '" font-size="11" font-weight="700" fill="#56677a">' + (narrow ? 'last entry ' : 'last production entry ') + gapShortDate(lastProd) + '</text>' : '';
+  return '<div class="gap-legend"><span><i></i>Available (opening + production entered)</span><span><i class="d"></i>Delivered</span></div>' +
+    '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Cumulative available vs delivered for ' + fgEsc(oemLabel(oem)) + '">' + g + gap +
+    '<polyline points="' + pts(A) + '" fill="none" stroke="#1b7aa0" stroke-width="2.5" stroke-linejoin="round"/>' +
+    '<polyline points="' + pts(B) + '" fill="none" stroke="#d23a4f" stroke-width="2.5" stroke-dasharray="7 5" stroke-linejoin="round"/>' + mark + '</svg>';
+}
+// After an OEM login: remind the engineer if production entry has fallen behind deliveries.
+function remindEntryGap(){
+  if (!sessionValid() || session.role === "admin") return;
+  var st = entryGapStats(), msgs = [];
+  (session.oems || []).forEach(function(o){
+    var x = st[o]; if (!x) return;
+    if (x.future) msgs.push(oemLabel(o) + ": " + x.future + " production entr" + (x.future === 1 ? "y" : "ies") + " dated in the future — fix the date");
+    if (x.missing > 0 && x.lastDel && (!x.lastProd || x.lastDel > x.lastProd) && (x.days === null || x.days >= 2))
+      msgs.push(oemLabel(o) + ": last production entry " + (x.lastProd ? gapShortDate(x.lastProd) : "never") + " — " + fmt(x.missing) + " units missing");
+  });
+  if (msgs.length) setTimeout(function(){ showToast("⚠ " + msgs.join(" · ")); }, 2600);
 }
 
 // ── STOCK VISUAL VIEW ───────────────────────────────────────────────────
@@ -1950,7 +2100,7 @@ async function doLogin(){
   var cb = loginAfter; loginAfter = null;
   showToast("Signed in as " + session.username + " ✓");
   if (cb) cb();
-  try { syncStockData(); } catch(e) {}          // upload production saved while signed out
+  try { Promise.resolve(syncStockData()).then(remindEntryGap, remindEntryGap); } catch(e) {}          // upload production saved while signed out; then check entry gaps
 }
 function handleSessionExpired(){
   session = null; saveSession(); renderSessionChip(); closeOpeningPanel(); fillOemSelect();
@@ -2799,6 +2949,7 @@ function saveEntry() {
   if (entryMode === "production") { saveProductionEntry(); return; }
   if (!deliveryPw) { askDeliveryPassword(function(){ saveEntry(); }); return; }
   if (document.getElementById("date-input").value < SYSTEM_START) { showToast("Dates before 1 Oct 2026 are archived and read-only"); return; }
+  if (document.getElementById("date-input").value > todayStr()) { showToast("⚠ Date is in the future — check the delivery date"); return; }
   const dn = document.getElementById("dn-input").value.trim();
   const oem = document.getElementById("sel-oem").value;
   const model = document.getElementById("sel-model").value;
@@ -2846,6 +2997,7 @@ function saveProductionEntry() {
   const date = document.getElementById("date-input").value;
   const engineer = document.getElementById("pe-name").value.trim();
   if (date < SYSTEM_START) { showToast("Dates before 1 Oct 2026 are archived and read-only"); return; }
+  if (date > todayStr()) { showToast("⚠ Date is in the future — production can only be entered for today or earlier"); return; }
   const variants = oem && model ? DATA[oem][model] : [];
   const now = Date.now();
   var recs = [];

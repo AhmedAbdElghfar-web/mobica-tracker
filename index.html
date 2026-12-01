@@ -1596,10 +1596,12 @@ function stockExportSheets(){
     { name: "FG Stock", widths:[12,18,16,12,11,11,11,11,11],
       header: ["OEM","Model","Variant","Line","Location", monF ? "Start of month" : "Opening", "Produced", "Delivered", monF ? "End of month" : "FG stock"], negCol: 8,
       rows: rows.map(function(r){ return [oemLabel(r.oem), r.model, r.variant, r.line, r.location === "integrated" ? "INT" : "ADV", r.opening, r.produced, r.delivered, r.stock]; }) },
-    { name: "Production", widths:[12,12,18,16,12,10,18],
-      header: ["Date","OEM","Model","Variant","Line","Qty","Engineer"],
+    { name: "Production", widths:[12,12,18,16,12,10,18,17,12],
+      header: ["Date","OEM","Model","Variant","Line","Qty","Engineer","Entered","Delay (work days)"],
       rows: production.filter(function(p){ return !p.deleted && !isArchivedDate(p.date) && (!oemF || p.oem === oemF) && (!monF || p.date.substring(0, 7) === monF); })
-        .map(function(p){ return [p.date, oemLabel(p.oem), p.model, p.variant || "", p.line || "", Number(p.qty), p.entered_by || ""]; }) }
+        .map(function(p){ var t = p.ts ? new Date(Number(p.ts)) : null; var lag = entryLagDays(p.date, p.ts);
+          var ent = t ? t.getFullYear() + "-" + String(t.getMonth()+1).padStart(2,"0") + "-" + String(t.getDate()).padStart(2,"0") + " " + String(t.getHours()).padStart(2,"0") + ":" + String(t.getMinutes()).padStart(2,"0") : "";
+          return [p.date, oemLabel(p.oem), p.model, p.variant || "", p.line || "", Number(p.qty), p.entered_by || "", ent, lag === null ? "" : lag]; }) }
   ];
 }
 function exportStockExcel(){
@@ -3317,6 +3319,36 @@ function renderDashboard() {
   tbody.onkeydown = function(ev){ if (ev.key === "Enter" || ev.key === " ") { var tr = ev.target.closest("tr[data-oem]"); if (tr) { ev.preventDefault(); openOemDetail(tr.getAttribute("data-oem")); } } };
 }
 
+// ── Entry time vs record date ─────────────────────────
+// ts = device time when the record was saved. Lag = working days (Fridays off)
+// from the record date to the entry date. 0-1 = on time.
+function entryLagDays(dateStr, ts){
+  if (!dateStr || !ts) return null;
+  var p = String(dateStr).split("-");
+  var d = new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2]));
+  var t = new Date(Number(ts)); var end = new Date(t.getFullYear(), t.getMonth(), t.getDate());
+  if (isNaN(d) || isNaN(end)) return null;
+  if (end < d) return -1;
+  var n = 0, c = new Date(d);
+  while (c < end) { c.setDate(c.getDate() + 1); if (c.getDay() !== 5) n++; }
+  return n;
+}
+function enteredCell(e){
+  if (!e.ts) return "—";
+  var t = new Date(Number(e.ts));
+  var mon = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][t.getMonth()];
+  var txt = t.getDate() + " " + mon + " " + String(t.getHours()).padStart(2,"0") + ":" + String(t.getMinutes()).padStart(2,"0");
+  var lag = entryLagDays(e.date, e.ts);
+  var pill = "";
+  if (lag === -1) pill = '<span class="pill red" title="Record date is after the entry date">Future date</span>';
+  else if (lag !== null) {
+    var cls = lag <= 1 ? "green" : (lag <= 3 ? "amber" : "red");
+    var lbl = lag === 0 ? "Same day" : (lag === 1 ? "+1 day" : "+" + lag + " days");
+    pill = '<span class="pill ' + cls + '" title="Working days from record date to entry (Fridays not counted)">' + lbl + '</span>';
+  }
+  return '<span style="white-space:nowrap">' + txt + '</span> ' + pill;
+}
+
 function renderLog() {
   const tbody = document.getElementById("log-body");
   const noLog = document.getElementById("no-log");
@@ -3334,8 +3366,8 @@ function renderLog() {
   const src = (kind === "production" ? production.filter(p => !p.deleted) : entries)
     .filter(e => showArchive || !isArchivedDate(e.date));
   document.getElementById("log-head").innerHTML = kind === "production"
-    ? '<tr><th>Date</th><th>Loc</th><th>OEM</th><th>Model</th><th>Variant</th><th class="n">Qty</th><th>Engineer</th><th></th></tr>'
-    : '<tr><th>DN No.</th><th>Date</th><th>Loc</th><th>OEM</th><th>Model</th><th>Variant</th><th class="n">Qty</th><th></th></tr>';
+    ? '<tr><th>Date</th><th>Entered</th><th>Loc</th><th>OEM</th><th>Model</th><th>Variant</th><th class="n">Qty</th><th>Engineer</th><th></th></tr>'
+    : '<tr><th>DN No.</th><th>Date</th><th>Entered</th><th>Loc</th><th>OEM</th><th>Model</th><th>Variant</th><th class="n">Qty</th><th></th></tr>';
   document.getElementById("btn-clear-all").style.display = kind === "production" ? "none" : "";
   let dateF = dateFilterEl ? dateFilterEl.value : "";
   let oemF = oemFilterEl ? oemFilterEl.value : "";
@@ -3373,7 +3405,7 @@ function renderLog() {
 
   // If filters result in 0 rows
   if (!sorted.length) {
-    tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;color:var(--muted);padding:20px;">No entries match your filters.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;color:var(--muted);padding:20px;">No entries match your filters.</td></tr>`;
     return;
   }
 
@@ -3386,7 +3418,7 @@ function renderLog() {
       : (kind === "production" ? `<button class="del-btn" onclick="deleteProduction('${e.id}')">Delete</button>`
                                : `<button class="del-btn" onclick="deleteEntry('${e.id}')">Delete</button>`);
     if (kind === "production") return `<tr class="${archived?'archived':''}">
-      <td>${e.date}</td><td>${badge}</td>
+      <td>${e.date}</td><td>${enteredCell(e)}</td><td>${badge}</td>
       <td>${oemLabel(e.oem)}</td><td>${e.model}</td>
       <td>${e.variant||"—"}</td>
       <td class="qty-cell">${Number(e.qty).toLocaleString()}</td>
@@ -3396,6 +3428,7 @@ function renderLog() {
     return `<tr class="${archived?'archived':''}">
       <td style="font-weight:800">${e.dn||"—"}</td>
       <td>${e.date}</td>
+      <td>${enteredCell(e)}</td>
       <td>${badge}</td>
       <td>${oemLabel(e.oem)}</td><td>${e.model}</td>
       <td>${e.variant||"—"}</td>

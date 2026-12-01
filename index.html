@@ -3320,7 +3320,7 @@ function renderDashboard() {
 }
 
 // ── Entry time vs record date ─────────────────────────
-// ts = device time when the record was saved. Lag = working days (Fridays off)
+// ts = device time when the record was saved. Lag = working days (Fridays and Saturdays not counted)
 // from the record date to the entry date. 0-1 = on time.
 function entryLagDays(dateStr, ts){
   if (!dateStr || !ts) return null;
@@ -3330,7 +3330,7 @@ function entryLagDays(dateStr, ts){
   if (isNaN(d) || isNaN(end)) return null;
   if (end < d) return -1;
   var n = 0, c = new Date(d);
-  while (c < end) { c.setDate(c.getDate() + 1); if (c.getDay() !== 5) n++; }
+  while (c < end) { c.setDate(c.getDate() + 1); if (c.getDay() !== 5 && c.getDay() !== 6) n++; }
   return n;
 }
 function enteredCell(e){
@@ -3344,7 +3344,7 @@ function enteredCell(e){
   else if (lag !== null) {
     var cls = lag <= 1 ? "green" : (lag <= 3 ? "amber" : "red");
     var lbl = lag === 0 ? "Same day" : (lag === 1 ? "+1 day" : "+" + lag + " days");
-    pill = '<span class="pill ' + cls + '" title="Working days from record date to entry (Fridays not counted)">' + lbl + '</span>';
+    pill = '<span class="pill ' + cls + '" title="Working days from record date to entry (Fridays and Saturdays not counted). On time = by end of next working day">' + lbl + '</span>';
   }
   return '<span style="white-space:nowrap">' + txt + '</span> ' + pill;
 }
